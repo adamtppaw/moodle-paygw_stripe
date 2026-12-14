@@ -46,6 +46,11 @@ class subscription_service {
     private $stripe;
 
     /**
+     * @var string[]|null Prices offered in the default customer portal configuration (read once per service).
+     */
+    private ?array $portalplanprices = null;
+
+    /**
      * @var subscription_repository The subscription repository.
      */
     private subscription_repository $subscriptionrepository;
@@ -365,27 +370,41 @@ class subscription_service {
     /**
      * Redirects user to the Stripe subscription management portal.
      *
+     * WSB Merito: with $flow 'subscription_update' the portal opens on choosing a new plan for this subscription; the
+     * plans and how changes are billed come from the portal settings in the Stripe Dashboard (Switch plan). After
+     * the change, or when the customer goes back, the portal returns to "My subscriptions" with action=planreturn,
+     * which syncs the plan at once instead of waiting for the webhook.
+     *
      * @param subscription $moodlesub Moodle subscription record
+     * @param string $flow 'payment_method_update' or 'subscription_update'
      * @return void
      * @throws ApiErrorException
      */
-    public function load_portal(subscription $moodlesub) {
+    public function load_portal(subscription $moodlesub, string $flow = 'payment_method_update') {
         $subscription = $this->stripe->subscriptions->retrieve($moodlesub->subscriptionid);
         $customer = $this->stripe->customers->retrieve($subscription->customer);
 
         $returnurl = new moodle_url('/payment/gateway/stripe/subscriptions.php');
+        $flowdata = ['type' => 'payment_method_update'];
+        if ($flow === 'subscription_update') {
+            // The plan the customer leaves from: the webhook can sync the change before the customer is back.
+            $returnurl->params(['action' => 'planreturn', 'subscriptionid' => $moodlesub->id,
+                'from' => $moodlesub->productid]);
+            $flowdata = [
+                'type' => 'subscription_update',
+                'subscription_update' => ['subscription' => $moodlesub->subscriptionid],
+            ];
+        }
+        $flowdata['after_completion'] = [
+            'type' => 'redirect',
+            'redirect' => [
+                'return_url' => $returnurl->out(false),
+            ],
+        ];
         $session = $this->stripe->billingPortal->sessions->create([
             'customer' => $customer,
-            'flow_data' => [
-                'type' => 'payment_method_update',
-                'after_completion' => [
-                    'type' => 'redirect',
-                    'redirect' => [
-                        'return_url' => $returnurl->out(),
-                    ],
-                ],
-            ],
-            'return_url' => $returnurl->out(),
+            'flow_data' => $flowdata,
+            'return_url' => $returnurl->out(false),
         ]);
 
         if (defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
@@ -436,16 +455,179 @@ class subscription_service {
                 $moodlesub->userid . ' was not unenrolled.', DEBUG_DEVELOPER);
             return $cancelled;
         }
-        // Unenrol through the instance's own plugin: enrol_plugin::unenrol_user() refuses an instance of another plugin.
+        $this->unenrol_from_item($item, $moodlesub->userid);
+        return $cancelled;
+    }
+
+    /**
+     * Unenrol a user from the enrolment instance a payment item points to (WSB Merito).
+     *
+     * Unenrols through the instance's own plugin: enrol_plugin::unenrol_user() refuses an instance of another plugin.
+     *
+     * @param \stdClass $item Payment item: component, paymentarea, itemid
+     * @param int $userid
+     * @return void
+     */
+    private function unenrol_from_item(\stdClass $item, int $userid): void {
         if ($instance = wsb_metadata::resolve_enrol_instance($item->component, $item->itemid)) {
             if ($plugin = enrol_get_plugin($instance->enrol)) {
-                $plugin->unenrol_user($instance, $moodlesub->userid);
+                $plugin->unenrol_user($instance, $userid);
             }
         } else if (strpos($item->component, 'enrol_') === 0) {
             debugging('paygw_stripe: enrol instance ' . $item->itemid . ' (' . $item->component . ') not found, user ' .
-                $moodlesub->userid . ' was not unenrolled.', DEBUG_DEVELOPER);
+                $userid . ' was not unenrolled.', DEBUG_DEVELOPER);
         }
-        return $cancelled;
+    }
+
+    /**
+     * Bring a stored subscription in line with Stripe: status and plan (WSB Merito).
+     *
+     * Used by the customer.subscription.updated webhook and after the customer returns from changing the plan in
+     * the Stripe customer portal.
+     *
+     * @param subscription $moodlesub
+     * @return bool True when the plan changed in Moodle.
+     * @throws ApiErrorException
+     */
+    public function sync_subscription(subscription $moodlesub): bool {
+        $subscription = $this->stripe->subscriptions->retrieve($moodlesub->subscriptionid);
+        $this->subscriptionrepository->update_status($moodlesub->id, $subscription->status);
+        return $this->sync_plan($moodlesub, $subscription);
+    }
+
+    /**
+     * Move the user to the plan the Stripe subscription is on now, after a plan change in the customer portal
+     * (WSB Merito).
+     *
+     * A plan is the payment item (enrolment instance of a subscription course) behind the Stripe product. When the
+     * product of the subscription differs from the stored one, the user is enrolled through the new plan first and
+     * only then unenrolled from the old one, so access never drops. The new plan is found through the product
+     * mapping of the plugin, or the moodle_* metadata of the Stripe product, and must belong to a payment account
+     * of the subscription type. An unknown product changes nothing and is logged. Safe to run twice (lock and
+     * product comparison) – the webhook can arrive at several endpoints and race with the return from the portal.
+     *
+     * @param subscription $moodlesub
+     * @param \Stripe\Subscription $subscription Current Stripe subscription
+     * @return bool True when the plan changed in Moodle.
+     */
+    public function sync_plan(subscription $moodlesub, \Stripe\Subscription $subscription): bool {
+        global $DB;
+
+        $price = $subscription->items->data[0]->price ?? null;
+        if (!$price || in_array($subscription->status, ['canceled', 'incomplete_expired'], true)) {
+            return false;
+        }
+        $productid = is_string($price->product) ? $price->product : ($price->product->id ?? null);
+        if (!$productid) {
+            return false;
+        }
+
+        $factory = \core\lock\lock_config::get_lock_factory('paygw_stripe');
+        $lock = $factory->get_lock('subscription_' . hash('sha256', $moodlesub->subscriptionid), 10);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            $record = $DB->get_record('paygw_stripe_subscriptions', ['id' => $moodlesub->id], '*', MUST_EXIST);
+            if ($record->productid === $productid) {
+                if ($record->priceid !== $price->id) {
+                    $DB->set_field('paygw_stripe_subscriptions', 'priceid', $price->id, ['id' => $record->id]);
+                }
+                return false;
+            }
+            $olditem = wsb_purchase_guard::get_subscription_item($record);
+            $newitem = $this->find_plan_for_product($productid);
+            if (!$newitem) {
+                // phpcs:ignore moodle.PHP.ForbiddenFunctions.FoundWithAlternative -- must reach the server log, also with debugging off.
+                error_log('paygw_stripe: subscription ' . $moodlesub->subscriptionid . ' moved to product ' . $productid .
+                    ', which is not a subscription plan in Moodle - user ' . $record->userid . ' keeps the current plan.');
+                return false;
+            }
+            $sameitem = $olditem && $olditem->component === $newitem->component &&
+                $olditem->paymentarea === $newitem->paymentarea && (int) $olditem->itemid === (int) $newitem->itemid;
+
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                if (!$sameitem) {
+                    // The same delivery as after a purchase (enrolment period, role); no payment record – the plan change
+                    // is paid in Stripe (proration invoice), not in Moodle.
+                    if (
+                        !helper::deliver_order(
+                            $newitem->component,
+                            $newitem->paymentarea,
+                            (int) $newitem->itemid,
+                            0,
+                            (int) $record->userid
+                        )
+                    ) {
+                        throw new \moodle_exception('subscriptiondeliveryfailed', 'paygw_stripe');
+                    }
+                }
+                $DB->update_record('paygw_stripe_subscriptions', (object) [
+                    'id' => $record->id,
+                    'productid' => $productid,
+                    'priceid' => $price->id,
+                    'component' => $newitem->component,
+                    'paymentarea' => $newitem->paymentarea,
+                    'itemid' => $newitem->itemid,
+                ]);
+                if ($olditem && !$sameitem) {
+                    $this->unenrol_from_item($olditem, (int) $record->userid);
+                }
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
+            }
+            return !$sameitem;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The subscription plan (payment item) behind a Stripe product, or null (WSB Merito).
+     *
+     * @param string $productid
+     * @return \stdClass|null component, paymentarea, itemid
+     */
+    private function find_plan_for_product(string $productid): ?\stdClass {
+        global $DB;
+
+        $item = null;
+        $products = $DB->get_records(
+            'paygw_stripe_products',
+            ['productid' => $productid],
+            'id DESC',
+            'id, component, paymentarea, itemid',
+            0,
+            1
+        );
+        if ($product = reset($products)) {
+            $item = (object) ['component' => $product->component, 'paymentarea' => $product->paymentarea,
+                'itemid' => (int) $product->itemid];
+        } else {
+            try {
+                $metadata = $this->stripe->products->retrieve($productid)->metadata ?? null;
+            } catch (ApiErrorException $e) {
+                $metadata = null;
+            }
+            if (
+                $metadata && !empty($metadata['moodle_component']) && !empty($metadata['moodle_paymentarea']) &&
+                    !empty($metadata['moodle_enrol_id'])
+            ) {
+                $item = (object) ['component' => $metadata['moodle_component'],
+                    'paymentarea' => $metadata['moodle_paymentarea'], 'itemid' => (int) $metadata['moodle_enrol_id']];
+            }
+        }
+        if (!$item || !wsb_metadata::resolve_enrol_instance($item->component, $item->itemid)) {
+            return null;
+        }
+        try {
+            $config = helper::get_gateway_configuration($item->component, $item->paymentarea, $item->itemid, 'stripe');
+        } catch (\moodle_exception $e) {
+            return null;
+        }
+        return ($config['type'] ?? null) === 'subscription' ? $item : null;
     }
 
     /**
@@ -454,10 +636,12 @@ class subscription_service {
      * Used by the daily reconcile_subscriptions task as a safety net for lost webhooks. Ended in Stripe: the same
      * handling as the webhook (status and unenrolment). Another status: only stored (access never depends on it).
      * Missing in Stripe: nothing changes – a real subscription is never deleted, so this means wrong API keys or a
-     * broken record, and unenrolling would be a guess. Never grants access.
+     * broken record, and unenrolling would be a guess. A plan changed in the customer portal is synced as after the
+     * webhook (the enrolment moves to the new plan); apart from that it never grants access.
      *
      * @param subscription $moodlesub
-     * @return array{0: string, 1: string|null} Outcome ('ended', 'updated', 'unchanged' or 'missing') and the Stripe status.
+     * @return array{0: string, 1: string|null} Outcome ('ended', 'planchanged', 'updated', 'unchanged' or 'missing') and the
+     *     Stripe status.
      * @throws ApiErrorException Errors other than a missing subscription
      */
     public function reconcile_subscription(subscription $moodlesub): array {
@@ -468,6 +652,11 @@ class subscription_service {
         if ($subscription->status === 'canceled') {
             $this->cancel_subscription($moodlesub, false);
             return ['ended', 'canceled'];
+        }
+        // A plan change in the customer portal whose webhook was lost.
+        if ($this->sync_plan($moodlesub, $subscription)) {
+            $this->subscriptionrepository->update_status($moodlesub->id, $subscription->status);
+            return ['planchanged', $subscription->status];
         }
         if ($subscription->status !== $moodlesub->status) {
             $this->subscriptionrepository->update_status($moodlesub->id, $subscription->status);
@@ -602,6 +791,10 @@ class subscription_service {
     /**
      * Get data table data for a specific subscription.
      *
+     * WSB Merito: product and price of the plan the subscription is on now in Stripe (the stored ones only as a
+     * fallback), and one "Actions" cell: the main action for the state of the subscription as a button and the other
+     * actions in a menu (see get_subscription_actions()).
+     *
      * @param subscription $moodlesub Moodle subscription record
      * @return array Table data
      * @throws ApiErrorException
@@ -609,50 +802,47 @@ class subscription_service {
      * @throws \moodle_exception
      */
     public function get_subscription_table_data(subscription $moodlesub): ?array {
-        $product = $this->stripe->products->retrieve($moodlesub->productid);
-        $price = $this->stripe->prices->retrieve($moodlesub->priceid);
         try {
             $subscription = $this->stripe->subscriptions->retrieve($moodlesub->subscriptionid, ['expand' => ['schedule']]);
-
-            $cancellink =
-                new moodle_url('/payment/gateway/stripe/cancel.php', ['subscriptionid' => $moodlesub->id]);
-            $portallink =
-                new moodle_url(
-                    '/payment/gateway/stripe/subscriptions.php',
-                    ['action' => 'portal', 'subscriptionid' => $moodlesub->id]
-                );
+            $item = $subscription->items->data[0] ?? null;
+            $priceid = $item->price->id ?? $moodlesub->priceid;
+            $productid = $item->price->product ?? $moodlesub->productid;
+            $productid = is_string($productid) ? $productid : $productid->id;
+            $product = $this->stripe->products->retrieve($productid);
+            $price = $this->stripe->prices->retrieve($priceid);
 
             $fee = $this->get_localised_cost($price->unit_amount, $price->currency) . ' / ' .
                 get_string('customsubscriptioninterval:' . $price->recurring->interval, 'paygw_stripe');
+            $ended = ($subscription->status ?? null) === 'canceled' || $moodlesub->status === 'canceled';
             // WSB Merito: cancelled at the end of the paid period – still active but will not renew. Show when access
             // ends and offer to resume instead of cancelling again.
-            if (($subscription->status ?? null) !== 'canceled' && !empty($subscription->cancel_at_period_end)) {
-                $resumelink = new moodle_url(
-                    '/payment/gateway/stripe/subscriptions.php',
-                    ['action' => 'resume', 'subscriptionid' => $moodlesub->id, 'sesskey' => sesskey()]
+            $ending = !$ended && !empty($subscription->cancel_at_period_end);
+            if ($ending) {
+                $renewal = '–';
+                $status = get_string(
+                    'subscriptionendson',
+                    'paygw_stripe',
+                    self::format_subscription_date(self::period_end($subscription))
                 );
-                return [
-                    s($product->name),
-                    $fee,
-                    '–',
-                    get_string(
-                        'subscriptionendson',
-                        'paygw_stripe',
-                        self::format_subscription_date(self::period_end($subscription))
-                    ),
-                    '',
-                    \html_writer::link($resumelink, get_string('resumesubscription', 'paygw_stripe')),
-                ];
+            } else {
+                $renewal = $ended ? '–' : userdate(self::period_end($subscription));
+                $status = get_string('subscriptionstatus:' . ($ended ? 'canceled' : $moodlesub->status), 'paygw_stripe');
             }
+            $stripestatus = $ended ? 'canceled' : (string) ($subscription->status ?? $moodlesub->status);
+            $canchangeplan = !$ended && !$ending && $this->can_change_plan($priceid);
 
             return [
                 s($product->name),
                 $fee,
-                ($subscription->status ?? null) !== 'canceled' ? userdate(self::period_end($subscription)) : '–',
-                get_string('subscriptionstatus:' . $moodlesub->status, 'paygw_stripe'),
-                $moodlesub->status != 'canceled' ?
-                    \html_writer::link($portallink, get_string('updatepaymentmethod', 'paygw_stripe')) : '',
-                $moodlesub->status != 'canceled' ? \html_writer::link($cancellink, get_string('cancel', 'paygw_stripe')) : '',
+                $renewal,
+                $status,
+                $this->render_subscription_actions(
+                    $moodlesub,
+                    $stripestatus,
+                    $ending,
+                    $canchangeplan,
+                    self::period_end($subscription)
+                ),
             ];
         } catch (ApiErrorException $err) {
             // WSB Merito: skip the row instead of breaking the page, but leave a trace for the administrator.
@@ -661,6 +851,174 @@ class subscription_service {
                 $err->getMessage());
             return null;
         }
+    }
+
+    /**
+     * Whether the customer portal offers another plan for a subscription on this price (WSB Merito).
+     *
+     * The plans to switch to are the prices listed in the default customer portal configuration (Stripe Dashboard:
+     * Settings → Billing → Customer portal → Upgrades and downgrades). Leaving a plan out of that list blocks
+     * switching to it – e.g. only the yearly plan listed: monthly → yearly works, yearly → monthly does not, and the
+     * portal refuses it too. When the configuration cannot be read, the portal decides (true).
+     *
+     * @param string $priceid Current price of the subscription
+     * @return bool
+     */
+    public function can_change_plan(string $priceid): bool {
+        if ($this->portalplanprices === null) {
+            try {
+                $configs = $this->stripe->billingPortal->configurations->all([
+                    'is_default' => true,
+                    'active' => true,
+                    'limit' => 1,
+                    'expand' => ['data.features.subscription_update.products'],
+                ]);
+                $update = $configs->data[0]->features->subscription_update ?? null;
+                $prices = [];
+                if ($update && !empty($update->enabled)) {
+                    foreach ($update->products ?? [] as $product) {
+                        foreach ($product->prices ?? [] as $price) {
+                            $prices[] = is_string($price) ? $price : $price->id;
+                        }
+                    }
+                }
+                $this->portalplanprices = $prices;
+            } catch (\Throwable $e) {
+                debugging(
+                    'paygw_stripe: cannot read the customer portal configuration: ' . $e->getMessage(),
+                    DEBUG_DEVELOPER
+                );
+                return true;
+            }
+        }
+        return (bool) array_diff($this->portalplanprices, [$priceid]);
+    }
+
+    /**
+     * Whether the plan of a stored subscription can be changed in the customer portal right now (WSB Merito).
+     *
+     * @param subscription $moodlesub
+     * @return bool
+     * @throws ApiErrorException
+     */
+    public function change_plan_available(subscription $moodlesub): bool {
+        $subscription = $this->stripe->subscriptions->retrieve($moodlesub->subscriptionid);
+        $priceid = $subscription->items->data[0]->price->id ?? $moodlesub->priceid;
+        return $this->can_change_plan($priceid);
+    }
+
+    /**
+     * Actions offered for a subscription on "My subscriptions" (WSB Merito).
+     *
+     * The first one is the main action for the state of the subscription and is shown as a button; the others go to
+     * the menu next to it. Active: change plan, then change payment method and cancel; when the portal offers no other
+     * plan (e.g. yearly → monthly is blocked), change payment method comes first and "Change plan" in the menu only
+     * explains how to switch (action 'changeplaninfo'). Payment overdue or incomplete: change payment method (it
+     * decides whether access is kept), then cancel. Cancelled at the end of the period: resume. Ended: none.
+     *
+     * @param subscription $moodlesub
+     * @param string $status Current Stripe status ('canceled' for an ended subscription)
+     * @param bool $ending Cancelled at the end of the paid period
+     * @param bool $canchangeplan The customer portal offers another plan
+     * @return array<int, array{action: string, url: moodle_url, label: string}>
+     */
+    public static function get_subscription_actions(
+        subscription $moodlesub,
+        string $status,
+        bool $ending,
+        bool $canchangeplan = true
+    ): array {
+        $base = '/payment/gateway/stripe/subscriptions.php';
+        $changeplanurl = new moodle_url($base, ['action' => 'changeplan', 'subscriptionid' => $moodlesub->id]);
+        $changeplan = ['action' => 'changeplan', 'label' => get_string('changeplan', 'paygw_stripe'),
+            'url' => $changeplanurl];
+        $changeplaninfo = ['action' => 'changeplaninfo', 'label' => get_string('changeplan', 'paygw_stripe'),
+            'url' => $changeplanurl];
+        $paymentmethod = ['action' => 'portal', 'label' => get_string('updatepaymentmethod', 'paygw_stripe'),
+            'url' => new moodle_url($base, ['action' => 'portal', 'subscriptionid' => $moodlesub->id])];
+        $cancel = ['action' => 'cancel', 'label' => get_string('cancelsubscription', 'paygw_stripe'),
+            'url' => new moodle_url('/payment/gateway/stripe/cancel.php', ['subscriptionid' => $moodlesub->id])];
+        $resume = ['action' => 'resume', 'label' => get_string('resumesubscription', 'paygw_stripe'),
+            'url' => new moodle_url($base, ['action' => 'resume', 'subscriptionid' => $moodlesub->id,
+                'sesskey' => sesskey()])];
+
+        if ($status === 'canceled' || $status === 'incomplete_expired') {
+            return [];
+        }
+        if ($ending) {
+            return [$resume];
+        }
+        if (in_array($status, ['active', 'trialing'], true)) {
+            return $canchangeplan ? [$changeplan, $paymentmethod, $cancel] : [$paymentmethod, $changeplaninfo, $cancel];
+        }
+        return [$paymentmethod, $cancel];
+    }
+
+    /**
+     * HTML of the "Actions" cell: the main action as a button and the others in a menu (WSB Merito).
+     *
+     * "Change plan" without another plan to choose opens an information window (Moodle alert modal, core/utility)
+     * explaining that the plan can be changed after the current one ends; without JavaScript the link shows the same
+     * text as a notice.
+     *
+     * @param subscription $moodlesub
+     * @param string $status Current Stripe status ('canceled' for an ended subscription)
+     * @param bool $ending Cancelled at the end of the paid period
+     * @param bool $canchangeplan The customer portal offers another plan
+     * @param int|null $periodend End of the paid period
+     * @return string
+     */
+    private function render_subscription_actions(
+        subscription $moodlesub,
+        string $status,
+        bool $ending,
+        bool $canchangeplan = true,
+        ?int $periodend = null
+    ): string {
+        global $OUTPUT, $PAGE;
+
+        $actions = self::get_subscription_actions($moodlesub, $status, $ending, $canchangeplan);
+        if (!$actions) {
+            return '';
+        }
+        $main = array_shift($actions);
+        $html = \html_writer::link($main['url'], $main['label'], [
+            'class' => 'btn btn-outline-primary text-nowrap mr-2 me-2',
+            'data-action' => $main['action'],
+        ]);
+        if ($actions) {
+            $menu = new \action_menu();
+            $menu->set_kebab_trigger(get_string('moreactions', 'paygw_stripe'));
+            foreach ($actions as $action) {
+                $attributes = ['data-action' => $action['action']];
+                if ($action['action'] === 'cancel') {
+                    $attributes['class'] = 'text-danger';
+                }
+                if ($action['action'] === 'changeplaninfo') {
+                    $PAGE->requires->js_amd_inline("require(['core/utility']);");
+                    $attributes += [
+                        'data-modal' => 'alert',
+                        'data-modal-title-str' => json_encode(['changeplan', 'paygw_stripe']),
+                        'data-modal-content' => self::change_plan_unavailable_message($periodend),
+                    ];
+                }
+                $menu->add(new \action_menu_link_secondary($action['url'], null, $action['label'], $attributes));
+            }
+            $html .= $OUTPUT->render($menu);
+        }
+        return \html_writer::div($html, 'paygw_stripe-subscription-actions d-flex align-items-center');
+    }
+
+    /**
+     * Explanation shown when the plan of a subscription cannot be changed in the customer portal (WSB Merito).
+     *
+     * @param int|null $periodend End of the paid period
+     * @return string
+     */
+    public static function change_plan_unavailable_message(?int $periodend): string {
+        return $periodend
+            ? get_string('changeplannotoffered', 'paygw_stripe', self::format_subscription_date($periodend))
+            : get_string('changeplannotofferedgeneric', 'paygw_stripe');
     }
 
     /**

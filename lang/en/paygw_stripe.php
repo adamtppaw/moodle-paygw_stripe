@@ -22,6 +22,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+$string['actions'] = 'Actions';
 $string['allowpromotioncodes'] = 'Allow Promotion Codes';
 $string['alreadydeliveredcourse'] = 'This course is already delivered to you, if you believe there has been an error contact your site administrator.';
 $string['anchoredbilling'] = 'Use the start of the subscription interval as a fixed billing date.';
@@ -36,6 +37,10 @@ $string['cancelsubscriptionconfirm'] = 'Are you sure you wish to cancel this sub
 $string['cancelsubscriptionconfirmgeneric'] = 'Are you sure you wish to cancel this subscription?';
 $string['cancelsubscriptionconfirmuntil'] = 'Are you sure you wish to cancel this subscription? It will end on {$a}. Until then you keep access to the courses and can resume the subscription on the subscriptions page.';
 $string['cancelsubscriptions'] = 'Change Subscriptions';
+$string['changeplan'] = 'Change plan';
+$string['changeplannotoffered'] = 'This subscription cannot be switched to another plan during the paid period. To move to another plan, cancel the subscription – it stays active until {$a} – and buy the new plan after it ends.';
+$string['changeplannotofferedgeneric'] = 'This subscription cannot be switched to another plan during the paid period. To move to another plan, cancel the subscription and buy the new plan after it ends.';
+$string['changeplanunavailable'] = 'Changing the plan is not available right now. Please try again later or contact us.';
 $string['collectbillingaddress'] = 'Collect billing address';
 $string['collectbillingaddress_desc'] = 'Require billing address in checkout';
 $string['customerdescription'] = 'Moodle User ID: {$a}';
@@ -100,6 +105,7 @@ $string['manualtaxrate_help'] = 'The ID of a Stripe Tax Rate to apply to every l
 $string['manualtaxrate_required'] = 'A tax rate ID is required when the tax mode is set to "Manual tax rate".';
 $string['messageprovider:payment_failed'] = 'Failed delayed payment notification';
 $string['messageprovider:payment_successful'] = 'Successful delayed payment confirmation notification';
+$string['moreactions'] = 'More actions';
 $string['payment:failed:message'] = 'Your payment failed to clear, please check your payment details and try again.';
 $string['payment:failed:subject'] = 'Payment failed';
 $string['payment:successful:message'] = 'Your payment was successful, you can now visit {$a->url}';
@@ -135,6 +141,7 @@ $string['paymenttype:invoice'] = 'Invoice payment';
 $string['paymenttype:onetime'] = 'One Time';
 $string['paymenttype:subscription'] = 'Subscription';
 $string['paymenttype_help'] = 'Invoice payment collects billing details in Stripe first, then emails and opens a standalone invoice due in 14 days. Stripe sends the email to the billing email address. Course access is granted only when Stripe reports the invoice paid. To accept codes before invoice creation, enable Allow promotion codes for invoice payments. Checkout promotion and payment-method settings are separate.';
+$string['planchanged'] = 'The subscription plan has been changed.';
 $string['pluginname'] = 'Stripe';
 $string['pluginname_desc'] = 'The Stripe plugin allows you to receive payments via Stripe.';
 $string['privacy:metadata:stripe_checkout_sessions'] = 'Stores payment checkout data to track payment history';
@@ -212,7 +219,7 @@ $string['subscriptionperiod:yearly'] = 'Yearly';
 $string['subscriptionresumed'] = 'The subscription has been resumed and will renew on {$a}.';
 $string['subscriptions'] = 'Subscriptions';
 $string['subscriptionssubheading'] =
-    'This page lists the subscriptions you have purchased. You can cancel them here – a cancelled subscription stays active until the end of the paid period, and you keep access to the courses until then.';
+    'This page lists your subscriptions. You can change the plan or the payment method, or cancel a subscription here – a cancelled subscription runs until the end of the paid period and you keep access to the courses until then.';
 
 $string['subscriptionstatus:active'] = 'Active';
 $string['subscriptionstatus:canceled'] = 'Cancelled';

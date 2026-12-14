@@ -103,15 +103,34 @@ if ($subid != null) {
             }
         } else if ($action == 'portal') {
             $subscriptionservice->load_portal($subscription);
+        } else if ($action == 'changeplan') {
+            // WSB Merito: choosing a new plan in the Stripe customer portal; it returns with action=planreturn.
+            // No other plan in the portal settings (e.g. yearly → monthly blocked): explain how to switch instead.
+            if ($subscriptionservice->change_plan_available($subscription)) {
+                $subscriptionservice->load_portal($subscription, 'subscription_update');
+            } else {
+                $message = subscription_service::change_plan_unavailable_message(
+                    $subscriptionservice->get_current_period_end($subscription)
+                );
+                $level = \core\output\notification::NOTIFY_INFO;
+            }
+        } else if ($action == 'planreturn') {
+            // WSB Merito: back from the portal – sync the plan now instead of waiting for the webhook.
+            // The message also when the webhook synced the change first: compare with the plan the customer left from.
+            $subscriptionservice->sync_subscription($subscription);
+            $current = $repo->find_by_id($subid);
+            $message = $current->productid !== optional_param('from', $subscription->productid, PARAM_ALPHANUMEXT) ?
+                get_string('planchanged', 'paygw_stripe') : '';
         }
     } catch (\Stripe\Exception\ApiErrorException | moodle_exception $e) {
         debugging('paygw_stripe: action "' . $action . '" on subscription ' . $subscription->subscriptionid . ' failed: ' .
             $e->getMessage(), DEBUG_DEVELOPER);
-        $message = get_string('subscriptionactionerror', 'paygw_stripe');
+        // Changing the plan fails also when plan switching is not set up in the customer portal settings.
+        $message = get_string($action == 'changeplan' ? 'changeplanunavailable' : 'subscriptionactionerror', 'paygw_stripe');
         $level = \core\output\notification::NOTIFY_ERROR;
     }
     if ($message !== null) {
-        redirect($returnurl, $message, null, $level);
+        redirect($returnurl, $message === '' ? null : $message, null, $level);
     }
 }
 
@@ -124,13 +143,14 @@ echo html_writer::tag(
 );
 
 $table = new \html_table();
+// WSB Merito: no scrolling wrapper (.table-responsive) – it would cut off the action menu below the last row.
+$table->responsive = false;
 $table->head = [
     get_string('product', 'paygw_stripe'),
     get_string('fee', 'paygw_stripe'),
     get_string('scheduledrenewal', 'paygw_stripe'),
     get_string('status', 'paygw_stripe'),
-    '',
-    '',
+    get_string('actions', 'paygw_stripe'),
 ];
 
 $subscriptions = $repo->find_all_by_userid((int)$USER->id);

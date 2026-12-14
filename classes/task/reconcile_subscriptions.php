@@ -60,7 +60,8 @@ class reconcile_subscriptions extends \core\task\scheduled_task {
         $records = $DB->get_records_select('paygw_stripe_subscriptions', "status IS NULL OR status $notin", $params, 'id');
         mtrace('paygw_stripe: ' . count($records) . ' running subscription(s) to check.');
 
-        $counts = ['unchanged' => 0, 'updated' => 0, 'ended' => 0, 'missing' => 0, 'skipped' => 0, 'error' => 0];
+        $counts = ['unchanged' => 0, 'updated' => 0, 'planchanged' => 0, 'ended' => 0, 'missing' => 0, 'skipped' => 0,
+            'error' => 0];
         $helpers = [];
         foreach ($records as $moodlesub) {
             $label = "subscription {$moodlesub->subscriptionid} (record {$moodlesub->id}, user {$moodlesub->userid})";
@@ -99,6 +100,9 @@ class reconcile_subscriptions extends \core\task\scheduled_task {
             switch ($outcome) {
                 case 'ended':
                     mtrace("  ENDED $label: canceled in Stripe, stored status was $stored - user unenrolled from the plan.");
+                    break;
+                case 'planchanged':
+                    mtrace("  PLAN CHANGED $label: the plan was changed in Stripe - user moved to the new plan.");
                     break;
                 case 'updated':
                     mtrace("  UPDATED $label: status $stored -> $status.");

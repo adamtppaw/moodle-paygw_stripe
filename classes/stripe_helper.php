@@ -262,7 +262,8 @@ class stripe_helper {
                 if (!($moodlesub = $this->subscriptionservice->find_subscription($event->data->object->id))) {
                     return false;
                 }
-                $this->subscriptionservice->sync_status($moodlesub);
+                // WSB Merito: status and plan (a plan changed in the customer portal moves the enrolment).
+                $this->subscriptionservice->sync_subscription($moodlesub);
                 break;
             default:
                 return false;

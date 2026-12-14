@@ -26,6 +26,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+$string['actions'] = 'Akcje';
 $string['allowpromotioncodes'] = 'Zezwalaj na kody promocyjne';
 $string['alreadydeliveredcourse'] = 'Ten kurs został już Ci udostępniony. Jeśli uważasz, że to błąd, skontaktuj się z administratorem serwisu.';
 $string['anchoredbilling'] = 'Rozliczaj od początku okresu subskrypcji (stały dzień rozliczenia).';
@@ -39,6 +40,10 @@ $string['cancelsubscriptionconfirm'] = 'Czy masz pewność, że chcesz anulować
 $string['cancelsubscriptionconfirmgeneric'] = 'Czy na pewno chcesz anulować tę subskrypcję?';
 $string['cancelsubscriptionconfirmuntil'] = 'Czy na pewno chcesz anulować tę subskrypcję? Zakończy się {$a}. Do tego dnia masz dostęp do kursów i możesz wznowić subskrypcję na stronie subskrypcji.';
 $string['cancelsubscriptions'] = 'Zmień subskrypcje';
+$string['changeplan'] = 'Zmień plan';
+$string['changeplannotoffered'] = 'Tej subskrypcji nie można zmienić na inny plan w trakcie opłaconego okresu. Jeśli chcesz przejść na inny plan, anuluj subskrypcję – pozostanie aktywna do {$a} – a po jej zakończeniu kup nowy plan.';
+$string['changeplannotofferedgeneric'] = 'Tej subskrypcji nie można zmienić na inny plan w trakcie opłaconego okresu. Jeśli chcesz przejść na inny plan, anuluj subskrypcję, a po jej zakończeniu kup nowy plan.';
+$string['changeplanunavailable'] = 'Zmiana planu jest teraz niedostępna. Spróbuj ponownie później lub skontaktuj się z nami.';
 $string['collectbillingaddress'] = 'Zbieraj adres rozliczeniowy';
 $string['collectbillingaddress_desc'] = 'Wymagaj adresu rozliczeniowego na stronie płatności';
 $string['customerdescription'] = 'ID użytkownika Moodle:{$a}';
@@ -103,6 +108,7 @@ $string['manualtaxrate_help'] = 'ID stawki podatkowej Stripe stosowanej do każd
 $string['manualtaxrate_required'] = 'W trybie „Ręczna stawka podatku” trzeba podać ID stawki podatkowej.';
 $string['messageprovider:payment_failed'] = 'Powiadomienie o nieudanej płatności odroczonej';
 $string['messageprovider:payment_successful'] = 'Potwierdzenie zaksięgowania płatności odroczonej';
+$string['moreactions'] = 'Więcej akcji';
 $string['payment:failed:message'] = 'Nie udało się zaksięgować Twojej płatności. Sprawdź dane płatności i spróbuj ponownie.';
 $string['payment:failed:subject'] = 'Płatność nieudana';
 $string['payment:successful:message'] = 'Twoja płatność została zaksięgowana. Możesz teraz przejść do: {$a->url}';
@@ -138,6 +144,7 @@ $string['paymenttype:invoice'] = 'Płatność na fakturę';
 $string['paymenttype:onetime'] = 'Jednorazowo';
 $string['paymenttype:subscription'] = 'Subskrypcja';
 $string['paymenttype_help'] = 'Płatność na fakturę najpierw zbiera dane rozliczeniowe w Stripe, potem wysyła e-mailem i otwiera osobną fakturę z terminem płatności 14 dni. Stripe wysyła e-mail na rozliczeniowy adres e-mail. Dostęp do kursu jest przyznawany dopiero, gdy Stripe zgłosi opłacenie faktury. Aby przyjmować kody przed wystawieniem faktury, włącz „Zezwalaj na kody promocyjne przy płatności na fakturę”. Ustawienia kodów i metod płatności strony płatności (Checkout) są osobne.';
+$string['planchanged'] = 'Plan subskrypcji został zmieniony.';
 $string['pluginname'] = 'Stripe';
 $string['pluginname_desc'] = 'Wtyczka Stripe umożliwia przyjmowanie płatności przez Stripe.';
 $string['privacy:metadata:stripe_checkout_sessions'] = 'Przechowuje dane sesji płatności w celu śledzenia historii płatności';
@@ -203,7 +210,7 @@ $string['subscriptionperiod:weekly'] = 'Co tydzień';
 $string['subscriptionperiod:yearly'] = 'Co rok';
 $string['subscriptionresumed'] = 'Subskrypcja została wznowiona i odnowi się {$a}.';
 $string['subscriptions'] = 'Subskrypcje';
-$string['subscriptionssubheading'] = 'Na tej stronie znajdziesz wykupione subskrypcje. Możesz je tutaj anulować – anulowana subskrypcja działa do końca opłaconego okresu i do tego dnia masz dostęp do kursów.';
+$string['subscriptionssubheading'] = 'Na tej stronie znajdziesz wykupione subskrypcje. Możesz tu zmienić plan lub metodę płatności albo anulować subskrypcję – anulowana subskrypcja działa do końca opłaconego okresu i do tego dnia masz dostęp do kursów.';
 $string['subscriptionstatus:active'] = 'Aktywna';
 $string['subscriptionstatus:canceled'] = 'Anulowana';
 $string['subscriptionstatus:incomplete'] = 'Niekompletna';

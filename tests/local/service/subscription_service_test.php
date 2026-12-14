@@ -467,6 +467,13 @@ final class subscription_service_test extends stripe_testcase {
                 'url' => '/v1/subscription_items?subscription=sub_test_1',
             ],
         ]));
+        // WSB Merito: plans offered in the default customer portal configuration.
+        $portal = $this->mock_stripe_service('billingPortal', BillingPortalServiceFactory::class);
+        $configurations = $this->createMock(\Stripe\Service\BillingPortal\ConfigurationService::class);
+        $portal->method('__get')->with('configurations')->willReturn($configurations);
+        $configurations->method('all')->willReturn(\Stripe\Collection::constructFrom(['object' => 'list', 'data' => [[
+            'id' => 'bpc_default', 'features' => ['subscription_update' => ['enabled' => true,
+            'products' => [['product' => 'prod_test_2', 'prices' => ['price_test_2']]]]]]]]));
         $service = new subscription_service($this->client);
 
         $moodlesub = new subscription_model(1, 42, 'sub_test_1', 'cus_test_1', 'active', 'prod_test_1', 'price_test_1');
@@ -474,8 +481,11 @@ final class subscription_service_test extends stripe_testcase {
         $row = $service->get_subscription_table_data($moodlesub);
         $this->assertSame('Course Access', $row[0]);
         $this->assertStringContainsString(' / ', $row[1]);
+        // WSB Merito: one "Actions" cell – "Change plan" as the main button, the others in the menu.
+        $this->assertCount(5, $row);
+        $this->assertStringContainsString('action=changeplan', $row[4]);
         $this->assertStringContainsString('action=portal', $row[4]);
-        $this->assertStringContainsString('cancel.php', $row[5]);
+        $this->assertStringContainsString('cancel.php', $row[4]);
     }
 
     /**
