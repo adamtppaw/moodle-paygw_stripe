@@ -434,5 +434,11 @@ function xmldb_paygw_stripe_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026112100, 'paygw', 'stripe');
     }
 
+    if ($oldversion < 2026122100) {
+        // WSB Merito 2.1: plan switching in the customer portal. No database changes – the step only makes the
+        // upgrade run, so that the new language strings and caches are refreshed after the files are replaced.
+        upgrade_plugin_savepoint(true, 2026122100, 'paygw', 'stripe');
+    }
+
     return true;
 }
